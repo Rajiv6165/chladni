@@ -1,17 +1,33 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
-  import { audioEngine } from './lib/AudioEngine';
-  import { HandTracker } from './lib/HandTracker';
-  import { GestureMapper } from './lib/GestureMapper';
-  import { DrawingUtils, HandLandmarker } from '@mediapipe/tasks-vision';
-  import ChladniVisualizer from './lib/ChladniVisualizer.svelte';
-  import RotaryDial from './lib/RotaryDial.svelte';
-  import RecordControl from './lib/RecordControl.svelte';
-  import TakePanel from './lib/TakePanel.svelte';
-  import PlateSelector from './lib/PlateSelector.svelte';
-  import { FACTORY_PLATES, type PlatePreset, type MaterialType } from './lib/preset';
-  import { MediaRecorderController, type TakeResult, type RecordingState } from './lib/MediaRecorderController';
-  import './app.css';
+  import { onMount, onDestroy } from "svelte";
+  import { audioEngine } from "./lib/AudioEngine";
+  import { HandTracker } from "./lib/HandTracker";
+  import { GestureMapper } from "./lib/GestureMapper";
+  import { DrawingUtils, HandLandmarker } from "@mediapipe/tasks-vision";
+  import ChladniVisualizer from "./lib/ChladniVisualizer.svelte";
+  import RotaryDial from "./lib/RotaryDial.svelte";
+  import RecordControl from "./lib/RecordControl.svelte";
+  import TakePanel from "./lib/TakePanel.svelte";
+  import PlateSelector from "./lib/PlateSelector.svelte";
+  import LinkPanel from "./lib/LinkPanel.svelte";
+  import {
+    PeerLink,
+    type LinkState,
+    type PeerMetrics,
+    type PeerSessionInfo,
+  } from "./lib/PeerLink";
+  import { urlHashToSignalCode, DEFAULT_STUN_URLS } from "./lib/rtcProtocol";
+  import {
+    FACTORY_PLATES,
+    type PlatePreset,
+    type MaterialType,
+  } from "./lib/preset";
+  import {
+    MediaRecorderController,
+    type TakeResult,
+    type RecordingState,
+  } from "./lib/MediaRecorderController";
+  import "./app.css";
 
   let videoEl: HTMLVideoElement;
   let canvasEl: HTMLCanvasElement;
@@ -22,8 +38,8 @@
   let gestureMapper = new GestureMapper();
 
   let isInitializing = false;
-  let loadingState = '';
-  let initError = '';
+  let loadingState = "";
+  let initError = "";
   let fallbackMode = false;
   let isAudioReady = false;
   let hasStarted = false;
@@ -34,21 +50,25 @@
     wasm: false,
     audioWorklet: false,
     getUserMedia: false,
-    checked: false
+    checked: false,
   };
-  $: isCompatible = compatibilityChecks.checked && compatibilityChecks.webgl2 && compatibilityChecks.wasm && compatibilityChecks.audioWorklet;
+  $: isCompatible =
+    compatibilityChecks.checked &&
+    compatibilityChecks.webgl2 &&
+    compatibilityChecks.wasm &&
+    compatibilityChecks.audioWorklet;
 
   let activeHands = { left: false, right: false };
   let leftHandIndex: number | null = null;
   let rightHandIndex: number | null = null;
 
   const leftHandStyle = {
-      connector: "rgba(212, 184, 150, 0.4)", // --color-brass-pale
-      landmark: "rgba(74, 122, 107, 0.8)",   // --color-plate-accent
+    connector: "rgba(212, 184, 150, 0.4)", // --color-brass-pale
+    landmark: "rgba(74, 122, 107, 0.8)", // --color-plate-accent
   };
   const rightHandStyle = {
-      connector: "rgba(139, 90, 43, 0.6)",   // --color-brass-highlight
-      landmark: "rgba(232, 220, 196, 0.8)",  // --color-ivory
+    connector: "rgba(139, 90, 43, 0.6)", // --color-brass-highlight
+    landmark: "rgba(232, 220, 196, 0.8)", // --color-ivory
   };
 
   // Active Plate Preset State
@@ -65,7 +85,7 @@
   // Phase 9 Modal-specific dial states
   let modalDecayNorm = 0.35; // 0.1s to 10.0s (0.1 + norm * 9.9)
   let modalBrightnessNorm = 0.7; // 0.1 to 1.0 (0.1 + norm * 0.9)
-  let activeMaterial: MaterialType = 'brass';
+  let activeMaterial: MaterialType = "brass";
 
   // Dragging state to prevent gesture override
   let isDraggingCutoff = false;
@@ -80,7 +100,7 @@
   let visualizerComponent: ChladniVisualizer;
   const recorder = new MediaRecorderController();
 
-  let recState: RecordingState = 'idle';
+  let recState: RecordingState = "idle";
   let recElapsed = 0;
   let recIsWarning = false;
   let recRemaining = 180;
@@ -88,28 +108,49 @@
   let includeInset = false;
   let currentTake: TakeResult | null = null;
 
+  // Phase 10 Shared Plate (WebRTC Peer Link) state
+  let isLinkOpen = false;
+  let prefilledInvite = "";
+  let linkState: LinkState = "idle";
+  let linkStateDetail = "";
+  let linkLocalName = "Player";
+  let linkStunInput = DEFAULT_STUN_URLS.join(", ");
+  let linkInviteCode = "";
+  let linkInviteLink = "";
+  let linkAnswerCode = "";
+  let linkPeerInfo: PeerSessionInfo | null = null;
+  let linkMetrics: PeerMetrics = {
+    rttMs: null,
+    txBytesPerSec: 0,
+    rxBytesPerSec: 0,
+    txMsgsPerSec: 0,
+    rxMsgsPerSec: 0,
+  };
+  let isLocalGateActive = false;
+  const peerLink = new PeerLink();
+
   $: cutoffActual = 100 * Math.pow(10, 2 * cutoffNorm); // 100 to 10000 Hz
   $: modalDecayActual = 0.1 + modalDecayNorm * 9.9;
   $: modalBrightnessActual = 0.1 + modalBrightnessNorm * 0.9;
 
   $: {
-    if (isAudioReady && activePlate.engine !== 'modal') {
+    if (isAudioReady && activePlate.engine !== "modal") {
       audioEngine.setCutoff(cutoffActual);
       if (!isApplyingPlate && (isDraggingCutoff || activePlate)) {
         checkModified();
       }
     }
   }
-  
+
   $: {
-    if (isAudioReady && activePlate.engine !== 'modal') {
+    if (isAudioReady && activePlate.engine !== "modal") {
       audioEngine.setResonance(resonanceNorm);
       if (!isApplyingPlate && (isDraggingResonance || activePlate)) {
         checkModified();
       }
     }
   }
-  
+
   $: {
     if (isAudioReady) {
       audioEngine.setReverb(reverbNorm);
@@ -120,7 +161,7 @@
   }
 
   $: {
-    if (isAudioReady && activePlate.engine === 'modal') {
+    if (isAudioReady && activePlate.engine === "modal") {
       audioEngine.setModalDecay(modalDecayActual);
       if (!isApplyingPlate && (isDraggingDecay || activePlate)) {
         checkModified();
@@ -129,7 +170,7 @@
   }
 
   $: {
-    if (isAudioReady && activePlate.engine === 'modal') {
+    if (isAudioReady && activePlate.engine === "modal") {
       audioEngine.setBrightness(modalBrightnessActual);
       if (!isApplyingPlate && (isDraggingBrightness || activePlate)) {
         checkModified();
@@ -139,19 +180,25 @@
 
   function checkModified() {
     if (!activePlate || isApplyingPlate) return;
-    if (activePlate.engine === 'modal') {
+    if (activePlate.engine === "modal") {
       const origDecay = activePlate.modal?.decay ?? 2.0;
       const origBright = activePlate.modal?.brightness ?? 0.7;
       const origRev = activePlate.sound.reverbMix;
-      if (Math.abs(modalDecayActual - origDecay) > 0.15 ||
-          Math.abs(modalBrightnessActual - origBright) > 0.05 ||
-          Math.abs(reverbNorm - origRev) > 0.03 ||
-          activeMaterial !== (activePlate.modal?.material ?? 'brass')) {
+      if (
+        Math.abs(modalDecayActual - origDecay) > 0.15 ||
+        Math.abs(modalBrightnessActual - origBright) > 0.05 ||
+        Math.abs(reverbNorm - origRev) > 0.03 ||
+        activeMaterial !== (activePlate.modal?.material ?? "brass")
+      ) {
         isPlateModified = true;
       }
     } else {
-      const cutoffDiff = Math.abs(cutoffActual - activePlate.sound.filterCutoff);
-      const resDiff = Math.abs(resonanceNorm - activePlate.sound.filterResonance);
+      const cutoffDiff = Math.abs(
+        cutoffActual - activePlate.sound.filterCutoff,
+      );
+      const resDiff = Math.abs(
+        resonanceNorm - activePlate.sound.filterResonance,
+      );
       const revDiff = Math.abs(reverbNorm - activePlate.sound.reverbMix);
       if (cutoffDiff > 25 || resDiff > 0.03 || revDiff > 0.03) {
         isPlateModified = true;
@@ -161,12 +208,12 @@
 
   function applyLoadedPlate(plate: PlatePreset) {
     isApplyingPlate = true;
-    if (plate.engine === 'modal') {
+    if (plate.engine === "modal") {
       const decay = plate.modal?.decay ?? 2.0;
       const bright = plate.modal?.brightness ?? 0.7;
       modalDecayNorm = Math.max(0, Math.min(1, (decay - 0.1) / 9.9));
       modalBrightnessNorm = Math.max(0, Math.min(1, (bright - 0.1) / 0.9));
-      activeMaterial = plate.modal?.material ?? 'brass';
+      activeMaterial = plate.modal?.material ?? "brass";
       reverbNorm = plate.sound.reverbMix;
     } else {
       cutoffNorm = Math.log10(plate.sound.filterCutoff / 100) / 2;
@@ -179,6 +226,7 @@
     }
     visualizerComponent?.setVisualPreset(plate.visual);
     gestureMapper.setGesturePreset(plate.gesture);
+    peerLink.setLocalPlate(plate);
 
     isPlateModified = false;
     setTimeout(() => {
@@ -195,30 +243,34 @@
     applyLoadedPlate(activePlate);
   }
 
-  function handleSaveAsPlate(e: CustomEvent<{ name: string; description: string }>) {
-    const isModal = activePlate.engine === 'modal';
+  function handleSaveAsPlate(
+    e: CustomEvent<{ name: string; description: string }>,
+  ) {
+    const isModal = activePlate.engine === "modal";
     const newPlate: PlatePreset = {
       version: 2,
       id: `user-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       name: e.detail.name,
       description: e.detail.description,
-      category: 'user',
-      engine: isModal ? 'modal' : 'subtractive',
+      category: "user",
+      engine: isModal ? "modal" : "subtractive",
       sound: {
         ...activePlate.sound,
         filterCutoff: cutoffActual,
         filterResonance: resonanceNorm,
         reverbMix: reverbNorm,
       },
-      ...(isModal ? {
-        modal: {
-          material: activeMaterial,
-          decay: modalDecayActual,
-          dampingTilt: activePlate.modal?.dampingTilt ?? 0.8,
-          brightness: modalBrightnessActual,
-          modeCount: activePlate.modal?.modeCount ?? 16,
-        }
-      } : {}),
+      ...(isModal
+        ? {
+            modal: {
+              material: activeMaterial,
+              decay: modalDecayActual,
+              dampingTilt: activePlate.modal?.dampingTilt ?? 0.8,
+              brightness: modalBrightnessActual,
+              modeCount: activePlate.modal?.modeCount ?? 16,
+            },
+          }
+        : {}),
       visual: { ...activePlate.visual },
       gesture: { ...activePlate.gesture },
     };
@@ -229,7 +281,7 @@
 
   function formatCutoff(val: number) {
     const hz = 100 * Math.pow(10, 2 * val);
-    if (hz >= 1000) return (hz / 1000).toFixed(1) + 'k';
+    if (hz >= 1000) return (hz / 1000).toFixed(1) + "k";
     return Math.round(hz).toString();
   }
 
@@ -237,41 +289,130 @@
     return Math.round(val * 100).toString();
   }
 
+  $: {
+    if (linkState === "connected") {
+      peerLink.updateLocalVoice(
+        currentNoteFreq || 220,
+        cutoffActual,
+        reverbNorm,
+        isLocalGateActive,
+      );
+    }
+  }
+
   onMount(() => {
     // Capability checks
     compatibilityChecks = {
-      webgl2: !!document.createElement('canvas').getContext('webgl2'),
-      wasm: typeof WebAssembly === 'object' && typeof WebAssembly.instantiate === 'function',
-      audioWorklet: typeof AudioContext !== 'undefined' && 'audioWorklet' in AudioContext.prototype,
-      getUserMedia: !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia),
-      checked: true
+      webgl2: !!document.createElement("canvas").getContext("webgl2"),
+      wasm:
+        typeof WebAssembly === "object" &&
+        typeof WebAssembly.instantiate === "function",
+      audioWorklet:
+        typeof AudioContext !== "undefined" &&
+        "audioWorklet" in AudioContext.prototype,
+      getUserMedia: !!(
+        navigator.mediaDevices && navigator.mediaDevices.getUserMedia
+      ),
+      checked: true,
     };
 
-    canvasCtx = canvasEl.getContext('2d')!;
+    canvasCtx = canvasEl.getContext("2d")!;
     drawingUtils = new DrawingUtils(canvasCtx);
-    
+
     // Wire up session recorder
-    recorder.onStateChange = (st) => { recState = st; };
+    recorder.onStateChange = (st) => {
+      recState = st;
+    };
     recorder.onTick = (elapsed, isWarn, remaining) => {
       recElapsed = elapsed;
       recIsWarning = isWarn;
       recRemaining = remaining;
     };
-    recorder.onTakeReady = (take) => { currentTake = take; };
-    recorder.onError = (err) => { console.error('Recording error:', err); };
+    recorder.onTakeReady = (take) => {
+      currentTake = take;
+    };
+    recorder.onError = (err) => {
+      console.error("Recording error:", err);
+    };
 
-    document.addEventListener('visibilitychange', handleVisibilityChange);
+    // Wire up Phase 10 PeerLink callbacks
+    peerLink.setLocalPlate(activePlate);
+    peerLink.setCallbacks({
+      onStateChange: (st, detail = "") => {
+        linkState = st;
+        linkStateDetail = detail;
+        linkInviteCode = peerLink.inviteCode;
+        linkInviteLink = peerLink.inviteLink;
+        linkAnswerCode = peerLink.answerCode;
+
+        if (st === "connected") {
+          audioEngine.setRemoteEnabled(true);
+        } else if (
+          st === "disconnected" ||
+          st === "failed" ||
+          st === "incompatible" ||
+          st === "idle"
+        ) {
+          audioEngine.setRemoteEnabled(false);
+          linkPeerInfo = null;
+        }
+      },
+      onPeerInfo: (info) => {
+        linkPeerInfo = info;
+      },
+      onMetrics: (m) => {
+        linkMetrics = m;
+      },
+      onRemoteVoiceState: (freq, cutoff, reverb, gate) => {
+        audioEngine.remoteVoiceState(freq, cutoff, reverb, gate);
+      },
+      onRemoteStrike: (x, y, velocity, freq) => {
+        audioEngine.remoteStrike(x, y, velocity, freq);
+        visualizerComponent?.triggerRemoteStrike(x, y);
+      },
+      onRemotePlateChange: (preset) => {
+        audioEngine.applyRemoteSoundPreset(
+          preset.sound,
+          preset.engine,
+          preset.modal,
+        );
+        visualizerComponent?.setRemoteVisualPreset(preset.visual);
+      },
+      onRemoteRelease: () => {
+        audioEngine.remoteReleaseAll();
+      },
+    });
+
+    // Check URL hash for #link=<code...> invite and clear it cleanly from address bar after use
+    if (
+      typeof window !== "undefined" &&
+      window.location.hash.startsWith("#link=")
+    ) {
+      const code = urlHashToSignalCode(window.location.hash);
+      if (code) {
+        prefilledInvite = code;
+        isLinkOpen = true;
+      }
+      window.history.replaceState(
+        null,
+        "",
+        window.location.pathname + window.location.search,
+      );
+    }
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
   });
 
   onDestroy(() => {
-    if (recorder.state === 'recording') {
+    peerLink.disconnect();
+    if (recorder.state === "recording") {
       recorder.stopRecording();
     }
     if (currentTake) {
       MediaRecorderController.disposeTake(currentTake);
     }
     handTracker.stopCamera();
-    document.removeEventListener('visibilitychange', handleVisibilityChange);
+    document.removeEventListener("visibilitychange", handleVisibilityChange);
     // Release audio resources
     if (audioEngine.audioCtx) {
       audioEngine.audioCtx.close();
@@ -280,11 +421,19 @@
 
   function handleVisibilityChange() {
     if (document.hidden) {
-      if (recorder.state === 'recording') {
-        recorder.stopRecording('backgrounded');
+      if (recorder.state === "recording") {
+        recorder.stopRecording("backgrounded");
       }
+      isLocalGateActive = false;
+      peerLink.updateLocalVoice(
+        currentNoteFreq || 220,
+        cutoffActual,
+        reverbNorm,
+        false,
+      );
       if (isAudioReady) {
         audioEngine.noteOff(currentNoteFreq);
+        audioEngine.remoteReleaseAll();
         currentNoteFreq = 0;
         audioEngine.audioCtx?.suspend();
       }
@@ -298,40 +447,40 @@
   }
 
   async function handleToggleRecord() {
-    if (recState === 'idle') {
+    if (recState === "idle") {
       const plateCanvas = visualizerComponent?.getCanvas();
       if (!plateCanvas) return;
       recorder.includeInsetAndFrame = includeInset;
       await recorder.startRecording(plateCanvas, videoEl, canvasEl);
-    } else if (recState === 'recording') {
-      await recorder.stopRecording('user_stopped');
+    } else if (recState === "recording") {
+      await recorder.stopRecording("user_stopped");
     }
   }
 
   async function startApp() {
     isInitializing = true;
-    initError = '';
+    initError = "";
     hasStarted = true;
-    
+
     try {
-      loadingState = 'TUNING PLATE (AUDIO ENGINE)...';
+      loadingState = "TUNING PLATE (AUDIO ENGINE)...";
       await audioEngine.init(() => {
         isAudioReady = true;
         applyLoadedPlate(activePlate);
       });
       audioEngine.resume();
-      
-      loadingState = 'LOADING HAND MODEL...';
+
+      loadingState = "LOADING HAND MODEL...";
       await handTracker.init();
 
-      loadingState = 'REQUESTING CAMERA ACCESS...';
+      loadingState = "REQUESTING CAMERA ACCESS...";
       await handTracker.startCamera(videoEl, (results) => {
         if (!canvasEl || !videoEl || document.hidden) return;
-        
+
         canvasEl.width = videoEl.videoWidth;
         canvasEl.height = videoEl.videoHeight;
         canvasCtx.clearRect(0, 0, canvasEl.width, canvasEl.height);
-        
+
         const mapped = gestureMapper.process(results);
         activeHands = mapped.activeHands || { left: false, right: false };
         leftHandIndex = mapped.leftHandIndex ?? null;
@@ -342,96 +491,141 @@
             const landmarks = results.landmarks[i];
             let style = leftHandStyle; // Default to left colors
             if (i === rightHandIndex) {
-                style = rightHandStyle;
+              style = rightHandStyle;
             } else if (i === leftHandIndex) {
-                style = leftHandStyle;
+              style = leftHandStyle;
             }
-            
-            drawingUtils.drawConnectors(landmarks, HandLandmarker.HAND_CONNECTIONS, {
-              color: style.connector,
-              lineWidth: 2
-            });
+
+            drawingUtils.drawConnectors(
+              landmarks,
+              HandLandmarker.HAND_CONNECTIONS,
+              {
+                color: style.connector,
+                lineWidth: 2,
+              },
+            );
             drawingUtils.drawLandmarks(landmarks, {
               color: style.landmark,
               lineWidth: 1,
-              radius: 3
+              radius: 3,
             });
           }
         }
-        
-        if (activePlate.engine === 'modal') {
-            if (mapped.strikeEvent) {
-                const strikeFreq = mapped.pitch !== undefined ? audioEngine.mtof(mapped.pitch) : (currentNoteFreq || 220);
-                currentNoteFreq = strikeFreq;
-                audioEngine.strike(mapped.strikeEvent.x, mapped.strikeEvent.y, mapped.strikeEvent.velocity, currentNoteFreq);
-                visualizerComponent?.triggerStrike(mapped.strikeEvent.x, mapped.strikeEvent.y);
-            } else if (mapped.pitch !== undefined) {
-                currentNoteFreq = audioEngine.mtof(mapped.pitch);
-                audioEngine.targetFreq = currentNoteFreq;
-            }
 
-            if (mapped.cutoff !== undefined && !isDraggingBrightness) {
-                modalBrightnessNorm = Math.max(0, Math.min(1, Math.log10(mapped.cutoff / 100) / 2));
-            }
+        if (activePlate.engine === "modal") {
+          if (mapped.strikeEvent) {
+            const strikeFreq =
+              mapped.pitch !== undefined
+                ? audioEngine.mtof(mapped.pitch)
+                : currentNoteFreq || 220;
+            currentNoteFreq = strikeFreq;
+            audioEngine.strike(
+              mapped.strikeEvent.x,
+              mapped.strikeEvent.y,
+              mapped.strikeEvent.velocity,
+              currentNoteFreq,
+            );
+            visualizerComponent?.triggerStrike(
+              mapped.strikeEvent.x,
+              mapped.strikeEvent.y,
+            );
+            peerLink.sendStrike(
+              mapped.strikeEvent.x,
+              mapped.strikeEvent.y,
+              mapped.strikeEvent.velocity,
+              currentNoteFreq,
+            );
+          } else if (mapped.pitch !== undefined) {
+            currentNoteFreq = audioEngine.mtof(mapped.pitch);
+            audioEngine.targetFreq = currentNoteFreq;
+          }
+
+          if (mapped.cutoff !== undefined && !isDraggingBrightness) {
+            modalBrightnessNorm = Math.max(
+              0,
+              Math.min(1, Math.log10(mapped.cutoff / 100) / 2),
+            );
+          }
         } else {
-            if (mapped.noteOnEvent && mapped.pitch !== undefined) {
-                currentNoteFreq = audioEngine.mtof(mapped.pitch);
-                audioEngine.noteOn(currentNoteFreq, 1.0);
-            } else if (mapped.noteOffEvent && currentNoteFreq !== 0) {
-                audioEngine.noteOff(currentNoteFreq);
-                currentNoteFreq = 0;
-            }
+          if (mapped.noteOnEvent && mapped.pitch !== undefined) {
+            currentNoteFreq = audioEngine.mtof(mapped.pitch);
+            audioEngine.noteOn(currentNoteFreq, 1.0);
+            isLocalGateActive = true;
+          } else if (mapped.noteOffEvent && currentNoteFreq !== 0) {
+            audioEngine.noteOff(currentNoteFreq);
+            currentNoteFreq = 0;
+            isLocalGateActive = false;
+          } else if (gestureMapper.isNoteOn && mapped.pitch !== undefined) {
+            currentNoteFreq = audioEngine.mtof(mapped.pitch);
+          }
 
-            // Only update from gestures if user is not actively dragging the dial
-            if (mapped.cutoff !== undefined && !isDraggingCutoff) {
-                // mapped.cutoff is 100 to 10000. Inverse map to 0-1
-                cutoffNorm = Math.log10(mapped.cutoff / 100) / 2;
-            }
+          // Only update from gestures if user is not actively dragging the dial
+          if (mapped.cutoff !== undefined && !isDraggingCutoff) {
+            // mapped.cutoff is 100 to 10000. Inverse map to 0-1
+            cutoffNorm = Math.log10(mapped.cutoff / 100) / 2;
+          }
         }
 
         if (mapped.reverb !== undefined && !isDraggingReverb) {
-            reverbNorm = mapped.reverb;
+          reverbNorm = mapped.reverb;
         }
-
       });
-
     } catch (e: any) {
       console.error(e);
-      let errorMsg = e.message || 'Failed to initialize';
-      if (e.name === 'NotAllowedError' || e.name === 'NotFoundError' || e.name === 'NotReadableError') {
-        errorMsg = 'CAMERA ACCESS DENIED OR UNAVAILABLE.';
+      let errorMsg = e.message || "Failed to initialize";
+      if (
+        e.name === "NotAllowedError" ||
+        e.name === "NotFoundError" ||
+        e.name === "NotReadableError"
+      ) {
+        errorMsg = "CAMERA ACCESS DENIED OR UNAVAILABLE.";
       }
       initError = errorMsg;
       fallbackMode = true;
-      
+
       if (!isAudioReady) {
-          try {
-              loadingState = 'RE-INITIALIZING AUDIO FOR FALLBACK...';
-              await audioEngine.init(() => {
-                isAudioReady = true;
-                applyLoadedPlate(activePlate);
-              });
-              audioEngine.resume();
-          } catch(err) {
-              console.error("Audio init failed for fallback", err);
-              initError += ' AUDIO SYSTEM FAILED.';
-          }
+        try {
+          loadingState = "RE-INITIALIZING AUDIO FOR FALLBACK...";
+          await audioEngine.init(() => {
+            isAudioReady = true;
+            applyLoadedPlate(activePlate);
+          });
+          audioEngine.resume();
+        } catch (err) {
+          console.error("Audio init failed for fallback", err);
+          initError += " AUDIO SYSTEM FAILED.";
+        }
       }
     } finally {
       isInitializing = false;
-      loadingState = '';
+      loadingState = "";
       if (!fallbackMode) {
-          showHelp = true;
+        showHelp = true;
       }
+    }
+  }
+
+  function handleLocalPlateStrike(
+    e: CustomEvent<{ x: number; y: number; velocity: number; freq: number }>,
+  ) {
+    if (linkState === "connected") {
+      peerLink.sendStrike(
+        e.detail.x,
+        e.detail.y,
+        e.detail.velocity,
+        e.detail.freq,
+      );
     }
   }
 </script>
 
 <main class="instrument-face">
   <div class="brass-frame">
-    
     <div class="plate-area">
-      <ChladniVisualizer bind:this={visualizerComponent} />
+      <ChladniVisualizer
+        bind:this={visualizerComponent}
+        on:plateStrike={handleLocalPlateStrike}
+      />
     </div>
 
     <!-- Oscilloscope-style webcam inset -->
@@ -446,56 +640,109 @@
       bind:this={plateSelectorComponent}
       {activePlate}
       isModified={isPlateModified}
+      isLinkConnected={linkState === "connected"}
       on:selectPlate={handleSelectPlate}
       on:revertPlate={handleRevertPlate}
       on:saveAsPlate={handleSaveAsPlate}
+      on:openLink={() => {
+        isLinkOpen = true;
+      }}
+    />
+
+    <!-- Phase 10 Shared Plate Peer-to-Peer Link -->
+    <LinkPanel
+      bind:isOpen={isLinkOpen}
+      {linkState}
+      stateDetail={linkStateDetail}
+      bind:localName={linkLocalName}
+      bind:stunInput={linkStunInput}
+      inviteCode={linkInviteCode}
+      inviteLink={linkInviteLink}
+      answerCode={linkAnswerCode}
+      peerInfo={linkPeerInfo}
+      metrics={linkMetrics}
+      {prefilledInvite}
+      on:createInvite={() => {
+        peerLink.createInvite().catch(() => {});
+      }}
+      on:joinInvite={(e) => {
+        prefilledInvite = "";
+        peerLink.joinWithInvite(e.detail).catch(() => {});
+      }}
+      on:acceptAnswer={(e) => {
+        peerLink.acceptAnswer(e.detail).catch(() => {});
+      }}
+      on:disconnect={() => {
+        peerLink.disconnect();
+      }}
+      on:syncToPeerPlate={(e) => {
+        activePlate = e.detail;
+        applyLoadedPlate(activePlate);
+      }}
+      on:updateName={(e) => {
+        peerLink.setLocalName(e.detail);
+      }}
+      on:updateStun={(e) => {
+        peerLink.stunInput = e.detail;
+      }}
+      on:close={() => {
+        isLinkOpen = false;
+      }}
     />
 
     <div class="control-panel">
-      {#if activePlate.engine === 'modal'}
-        <RotaryDial 
-          label="Decay" 
-          bind:value={modalDecayNorm} 
+      {#if activePlate.engine === "modal"}
+        <RotaryDial
+          label="Decay"
+          bind:value={modalDecayNorm}
           bind:isDragging={isDraggingDecay}
           readout={`${modalDecayActual.toFixed(1)}s`}
         />
-        <RotaryDial 
-          label="Bright." 
-          bind:value={modalBrightnessNorm} 
+        <RotaryDial
+          label="Bright."
+          bind:value={modalBrightnessNorm}
           bind:isDragging={isDraggingBrightness}
           readout={formatPct(modalBrightnessNorm)}
-          gestureColor={activeHands.right ? "var(--color-brass-highlight)" : null}
+          gestureColor={activeHands.right
+            ? "var(--color-brass-highlight)"
+            : null}
         />
-        <RotaryDial 
-          label="Reverb" 
-          bind:value={reverbNorm} 
+        <RotaryDial
+          label="Reverb"
+          bind:value={reverbNorm}
           bind:isDragging={isDraggingReverb}
           readout={formatPct(reverbNorm)}
-          gestureColor={activeHands.right ? "var(--color-brass-highlight)" : null}
+          gestureColor={activeHands.right
+            ? "var(--color-brass-highlight)"
+            : null}
         />
       {:else}
-        <RotaryDial 
-          label="Cutoff" 
-          bind:value={cutoffNorm} 
+        <RotaryDial
+          label="Cutoff"
+          bind:value={cutoffNorm}
           bind:isDragging={isDraggingCutoff}
           readout={formatCutoff(cutoffNorm)}
-          gestureColor={activeHands.right ? "var(--color-brass-highlight)" : null}
+          gestureColor={activeHands.right
+            ? "var(--color-brass-highlight)"
+            : null}
         />
-        <RotaryDial 
-          label="Reson." 
-          bind:value={resonanceNorm} 
+        <RotaryDial
+          label="Reson."
+          bind:value={resonanceNorm}
           bind:isDragging={isDraggingResonance}
           readout={formatPct(resonanceNorm)}
         />
-        <RotaryDial 
-          label="Reverb" 
-          bind:value={reverbNorm} 
+        <RotaryDial
+          label="Reverb"
+          bind:value={reverbNorm}
           bind:isDragging={isDraggingReverb}
           readout={formatPct(reverbNorm)}
-          gestureColor={activeHands.right ? "var(--color-brass-highlight)" : null}
+          gestureColor={activeHands.right
+            ? "var(--color-brass-highlight)"
+            : null}
         />
       {/if}
-      <RecordControl 
+      <RecordControl
         state={recState}
         elapsedSeconds={recElapsed}
         isWarning={recIsWarning}
@@ -508,7 +755,12 @@
     </div>
 
     {#if currentTake}
-      <TakePanel take={currentTake} on:discard={() => { currentTake = null; }} />
+      <TakePanel
+        take={currentTake}
+        on:discard={() => {
+          currentTake = null;
+        }}
+      />
     {/if}
 
     {#if compatibilityChecks.checked && !isCompatible}
@@ -517,9 +769,13 @@
           <h3>SYSTEM INCOMPATIBLE</h3>
           <p>Your browser is missing required capabilities:</p>
           <ul style="text-align: left;">
-            <li>WebAssembly: {compatibilityChecks.wasm ? 'OK' : 'MISSING'}</li>
-            <li>AudioWorklet: {compatibilityChecks.audioWorklet ? 'OK' : 'MISSING'}</li>
-            <li>WebGL2: {compatibilityChecks.webgl2 ? 'OK' : 'MISSING'}</li>
+            <li>WebAssembly: {compatibilityChecks.wasm ? "OK" : "MISSING"}</li>
+            <li>
+              AudioWorklet: {compatibilityChecks.audioWorklet
+                ? "OK"
+                : "MISSING"}
+            </li>
+            <li>WebGL2: {compatibilityChecks.webgl2 ? "OK" : "MISSING"}</li>
           </ul>
         </div>
       </div>
@@ -537,11 +793,11 @@
           <div class="readout-text">{loadingState}</div>
         </div>
       {/if}
-      
+
       {#if fallbackMode && isAudioReady}
         <div class="fallback-warning">
           OPTICAL SENSOR OFFLINE. MANUAL OVERRIDE ENGAGED.
-          <br/><span style="font-size: 0.7em">{initError}</span>
+          <br /><span style="font-size: 0.7em">{initError}</span>
         </div>
       {/if}
 
@@ -552,18 +808,37 @@
             <div class="help-grid">
               <div class="help-col">
                 <h4 style="color: var(--color-plate-accent)">LEFT HAND</h4>
-                <p><strong>Modal Strike:</strong> Open pinch to strike the plate at hand position</p>
-                <p><strong>Subtractive Gate:</strong> Pinch to sustain continuous note</p>
-                <p><strong>Y Axis (Up/Down):</strong> Pitch / Fundamental (C3 to C5)</p>
+                <p>
+                  <strong>Modal Strike:</strong> Open pinch to strike the plate at
+                  hand position
+                </p>
+                <p>
+                  <strong>Subtractive Gate:</strong> Pinch to sustain continuous
+                  note
+                </p>
+                <p>
+                  <strong>Y Axis (Up/Down):</strong> Pitch / Fundamental (C3 to C5)
+                </p>
               </div>
               <div class="help-col">
-                <h4 style="color: var(--color-brass-highlight)">RIGHT HAND / TOUCH</h4>
-                <p><strong>X Axis (Left/Right):</strong> Reverb / Acoustic Space</p>
+                <h4 style="color: var(--color-brass-highlight)">
+                  RIGHT HAND / TOUCH
+                </h4>
+                <p>
+                  <strong>X Axis (Left/Right):</strong> Reverb / Acoustic Space
+                </p>
                 <p><strong>Y Axis (Up/Down):</strong> Brightness / Cutoff</p>
-                <p><strong>Direct Strike:</strong> Click or tap anywhere on the plate to strike</p>
+                <p>
+                  <strong>Direct Strike:</strong> Click or tap anywhere on the plate
+                  to strike
+                </p>
               </div>
             </div>
-            <button class="power-button" style="margin-top: 2rem;" on:click={() => showHelp = false}>
+            <button
+              class="power-button"
+              style="margin-top: 2rem;"
+              on:click={() => (showHelp = false)}
+            >
               <span class="power-text">ACKNOWLEDGE</span>
             </button>
           </div>
@@ -595,13 +870,13 @@
     border-radius: 4px;
     /* Hairline etched effect */
     border: 2px solid var(--color-brass-panel);
-    box-shadow: 
+    box-shadow:
       inset 0 0 0 1px var(--color-brass-pale),
-      0 20px 50px rgba(0,0,0,0.8);
+      0 20px 50px rgba(0, 0, 0, 0.8);
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    
+
     /* Animation initial state */
     opacity: 0;
     clip-path: inset(50% 50% 50% 50%);
@@ -630,7 +905,9 @@
     border-radius: 50%;
     background: #000;
     border: 2px solid var(--color-brass-panel);
-    box-shadow: inset 0 0 0 1px var(--color-brass-pale), 0 4px 10px rgba(0,0,0,0.8);
+    box-shadow:
+      inset 0 0 0 1px var(--color-brass-pale),
+      0 4px 10px rgba(0, 0, 0, 0.8);
     overflow: hidden;
     z-index: 10;
     opacity: 0;
@@ -657,8 +934,8 @@
     align-items: center;
     gap: 2.5rem;
     padding: 0 1.5rem;
-    box-shadow: inset 0 4px 10px rgba(0,0,0,0.5);
-    
+    box-shadow: inset 0 4px 10px rgba(0, 0, 0, 0.5);
+
     opacity: 0;
     transform: translateY(20px);
     animation: settleIn 0.6s ease-out 1.4s forwards;
@@ -671,7 +948,7 @@
     display: flex;
     justify-content: center;
     align-items: center;
-    z-index: 20;
+    z-index: 40;
     backdrop-filter: blur(4px);
     opacity: 0;
     animation: fadeIn 0.8s ease-out 1.5s forwards;
@@ -691,18 +968,22 @@
     letter-spacing: 4px;
     cursor: pointer;
     border-radius: 4px;
-    box-shadow: 0 4px 12px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.1);
+    box-shadow:
+      0 4px 12px rgba(0, 0, 0, 0.5),
+      inset 0 1px 0 rgba(255, 255, 255, 0.1);
     transition: all 0.2s;
   }
 
   .power-button:hover {
     background: var(--color-brass-highlight);
-    box-shadow: 0 6px 16px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.2);
+    box-shadow:
+      0 6px 16px rgba(0, 0, 0, 0.6),
+      inset 0 1px 0 rgba(255, 255, 255, 0.2);
   }
 
   .power-button:active {
     transform: scale(0.98);
-    box-shadow: 0 2px 4px rgba(0,0,0,0.8);
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.8);
   }
 
   .readout-text {
@@ -735,7 +1016,7 @@
     padding: 2rem;
     font-family: var(--font-ui);
     letter-spacing: 2px;
-    box-shadow: 0 10px 30px rgba(0,0,0,0.8);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.8);
   }
   .error-panel h3 {
     margin-top: 0;
@@ -756,7 +1037,9 @@
     padding: 3rem;
     font-family: var(--font-ui);
     max-width: 600px;
-    box-shadow: 0 10px 40px rgba(0,0,0,0.8), inset 0 0 0 1px var(--color-brass-highlight);
+    box-shadow:
+      0 10px 40px rgba(0, 0, 0, 0.8),
+      inset 0 0 0 1px var(--color-brass-highlight);
     text-align: center;
     border-radius: 4px;
   }
@@ -774,7 +1057,7 @@
   }
   .help-col {
     flex: 1;
-    background: rgba(0,0,0,0.3);
+    background: rgba(0, 0, 0, 0.3);
     padding: 1.5rem;
     border: 1px solid var(--color-brass-panel);
   }
@@ -800,7 +1083,9 @@
   }
 
   @keyframes fadeIn {
-    to { opacity: 1; }
+    to {
+      opacity: 1;
+    }
   }
 
   @keyframes settleIn {
@@ -811,18 +1096,32 @@
   }
 
   @keyframes pulse {
-    from { opacity: 0.5; }
-    to { opacity: 1; }
+    from {
+      opacity: 0.5;
+    }
+    to {
+      opacity: 1;
+    }
   }
 
   @media (max-width: 768px) {
-    .instrument-face { padding: 1rem; }
-    .control-panel { gap: 1.5rem; }
-    .webcam-inset { width: 100px; height: 100px; }
+    .instrument-face {
+      padding: 1rem;
+    }
+    .control-panel {
+      gap: 1.5rem;
+    }
+    .webcam-inset {
+      width: 100px;
+      height: 100px;
+    }
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .brass-frame, .plate-area, .webcam-inset, .control-panel {
+    .brass-frame,
+    .plate-area,
+    .webcam-inset,
+    .control-panel {
       animation: none !important;
       opacity: 1 !important;
       clip-path: inset(0 0 0 0) !important;

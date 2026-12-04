@@ -1,7 +1,11 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { createEventDispatcher, onMount, onDestroy } from 'svelte';
   import { audioEngine } from './AudioEngine';
   import type { VisualPreset, ModeMappingType } from './preset';
+
+  const dispatch = createEventDispatcher<{
+    plateStrike: { x: number; y: number; velocity: number; freq: number };
+  }>();
 
   let canvasEl: HTMLCanvasElement;
   let gl: WebGL2RenderingContext | null = null;
@@ -26,6 +30,18 @@
   let u_strike_pos: WebGLUniformLocation | null = null;
   let u_strike_time: WebGLUniformLocation | null = null;
 
+  // Phase 10 Shared Plate (Remote Peer) uniforms
+  let u_remote_active: WebGLUniformLocation | null = null;
+  let u_remote_engine_mode: WebGLUniformLocation | null = null;
+  let u_remote_amplitude: WebGLUniformLocation | null = null;
+  let u_remote_n: WebGLUniformLocation | null = null;
+  let u_remote_m: WebGLUniformLocation | null = null;
+  let u_remote_lineSharpness: WebGLUniformLocation | null = null;
+  let u_remote_tint: WebGLUniformLocation | null = null;
+  let u_remote_mode_amp: WebGLUniformLocation | null = null;
+  let u_remote_strike_pos: WebGLUniformLocation | null = null;
+  let u_remote_strike_time: WebGLUniformLocation | null = null;
+
   // Visual parameter state with smoothing to avoid jarring graphical jumps
   let currentSharpness = 1.5;
   let targetSharpness = 1.5;
@@ -35,9 +51,18 @@
   let targetTint = { r: 0.29, g: 0.48, b: 0.42 };
   let activeModeMapping: ModeMappingType = 'harmonic';
 
+  // Remote visual state (distinguished within the brass/copper/ivory palette)
+  let remoteTargetSharpness = 1.6;
+  let remoteCurrentSharpness = 1.6;
+  let remoteTargetTint = { r: 0.83, g: 0.72, b: 0.59 }; // Burnished Pale Brass
+  let remoteCurrentTint = { r: 0.83, g: 0.72, b: 0.59 };
+  let remoteModeMapping: ModeMappingType = 'harmonic';
+
   // Strike ripple animation state
   let lastStrikePos = { x: 0.5, y: 0.5 };
   let lastStrikeTimeMs = -999999;
+  let remoteLastStrikePos = { x: 0.5, y: 0.5 };
+  let remoteLastStrikeTimeMs = -999999;
 
   const vertexShaderSource = `#version 300 es
     in vec2 a_position;
@@ -65,6 +90,18 @@
     uniform float u_mode_amp[32];
     uniform vec2 u_strike_pos;
     uniform float u_strike_time;
+
+    // Phase 10 Remote peer uniforms
+    uniform int u_remote_active;
+    uniform int u_remote_engine_mode;
+    uniform float u_remote_amplitude;
+    uniform float u_remote_n;
+    uniform float u_remote_m;
+    uniform float u_remote_lineSharpness;
+    uniform vec3 u_remote_tint;
+    uniform float u_remote_mode_amp[32];
+    uniform vec2 u_remote_strike_pos;
+    uniform float u_remote_strike_time;
 
     out vec4 fragColor;
 
@@ -96,82 +133,129 @@
         // Scale plate slightly
         vec2 pos = st * 1.5;
 
-        // Apply jitter based on amplitude and time
-        // More amplitude = more jitter on the grains
+        float totalAmp = u_amplitude + (u_remote_active == 1 ? u_remote_amplitude : 0.0);
+
+        // Apply jitter based on combined amplitude and time
         vec2 jitter = vec2(noise(pos * 50.0 + u_time * 5.0), noise(pos * 50.0 - u_time * 5.0)) * 2.0 - 1.0;
-        vec2 evalPos = pos + jitter * (u_amplitude * 0.02);
+        vec2 evalPos = pos + jitter * (min(totalAmp, 1.0) * 0.02);
 
         float pi = 3.14159265359;
-        float chladni = 0.0;
+        float chladniLocal = 0.0;
+        float chladniRemote = 0.0;
 
-        if (u_engine_mode == 1) {
-            // Modal Synthesis Engine: Physical superposition of live modes
-            // Map evalPos to normalized plate coordinates [0.0, 1.0]
+        bool localModal = (u_engine_mode == 1);
+        bool remoteModal = (u_remote_active == 1 && u_remote_engine_mode == 1);
+
+        if (localModal || remoteModal) {
             vec2 plateCoords = evalPos * 0.4 + 0.5;
-            float totalWeight = 0.0;
+            float localSum = 0.0;
+            float localWeight = 0.0;
+            float remoteSum = 0.0;
+            float remoteWeight = 0.0;
 
             for (int i = 0; i < 32; i++) {
                 if (i >= u_mode_count) break;
-                float amp = u_mode_amp[i];
-                if (amp > 0.0001) {
+                float lAmp = localModal ? u_mode_amp[i] : 0.0;
+                float rAmp = remoteModal ? u_remote_mode_amp[i] : 0.0;
+                if (lAmp > 0.0001 || rAmp > 0.0001) {
                     vec2 nm = u_mode_nm[i];
-                    // Real square plate mode superposition phi_nm(x, y) = sin(n*pi*x)*sin(m*pi*y) - sin(m*pi*x)*sin(n*pi*y)
                     float phi = sin(nm.x * pi * plateCoords.x) * sin(nm.y * pi * plateCoords.y)
                               - sin(nm.y * pi * plateCoords.x) * sin(nm.x * pi * plateCoords.y);
-                    chladni += phi * amp;
-                    totalWeight += amp;
+                    localSum += phi * lAmp;
+                    localWeight += lAmp;
+                    remoteSum += phi * rAmp;
+                    remoteWeight += rAmp;
                 }
             }
 
-            if (totalWeight > 0.0001) {
-                chladni /= totalWeight;
-            } else {
-                // When completely silent, rest on fundamental mode (1, 1) or quiet pattern
-                chladni = sin(pi * plateCoords.x) * sin(pi * plateCoords.y);
+            if (localModal) {
+                chladniLocal = (localWeight > 0.0001)
+                    ? (localSum / localWeight)
+                    : (sin(pi * plateCoords.x) * sin(pi * plateCoords.y));
             }
-        } else {
-            // Subtractive Engine: Continuous frequency-mapped (n, m) pair
-            chladni = sin(u_n * pi * evalPos.x) * sin(u_m * pi * evalPos.y) - sin(u_m * pi * evalPos.x) * sin(u_n * pi * evalPos.y);
+            if (remoteModal) {
+                chladniRemote = (remoteWeight > 0.0001)
+                    ? (remoteSum / remoteWeight)
+                    : (sin(pi * plateCoords.x) * sin(pi * plateCoords.y));
+            }
         }
 
-        // The sand settles where vibration is 0 (nodal lines).
-        // Brightness is high when abs(chladni) is close to 0.
-        // Line thickness is shaped by lineSharpness preset parameter
+        if (!localModal) {
+            chladniLocal = sin(u_n * pi * evalPos.x) * sin(u_m * pi * evalPos.y)
+                         - sin(u_m * pi * evalPos.x) * sin(u_n * pi * evalPos.y);
+        }
+        if (u_remote_active == 1 && !remoteModal) {
+            chladniRemote = sin(u_remote_n * pi * evalPos.x) * sin(u_remote_m * pi * evalPos.y)
+                          - sin(u_remote_m * pi * evalPos.x) * sin(u_remote_n * pi * evalPos.y);
+        }
+
         float sharpness = max(0.2, u_lineSharpness);
         float thickness = (0.05 + u_amplitude * 0.1) / sharpness;
-        float sand = smoothstep(thickness, 0.0, abs(chladni));
-        
-        // Fade overall sand visibility based on amplitude so it dims when quiet
-        sand *= smoothstep(0.0, 0.1, u_amplitude) * 0.8 + 0.2;
+        float sandLocal = smoothstep(thickness, 0.0, abs(chladniLocal));
+        sandLocal *= smoothstep(0.0, 0.1, u_amplitude) * 0.8 + 0.2;
 
-        // Fine grain in the sand modulated by grainAmount
         float grain = random(evalPos * 100.0 + u_time) * 0.5 + 0.5;
-        sand *= mix(1.0, grain, min(u_amplitude * 5.0, 1.0) * u_grainAmount);
+        sandLocal *= mix(1.0, grain, min(u_amplitude * 5.0, 1.0) * u_grainAmount);
 
         // Design-system brass / ivory / patina palette
         vec3 bgColor = vec3(0.07, 0.06, 0.05);   // #12100D
-        vec3 sandColor = u_tint;                 // Preset-specific acoustic tint
+        vec3 ivoryColor = vec3(0.91, 0.86, 0.77); // #E8DCC4
         vec3 rimColor = vec3(0.54, 0.35, 0.17);  // #8B5A2B
-        
-        // Mix sand onto background
-        vec3 color = mix(bgColor, sandColor, sand);
+
+        vec3 color = mix(bgColor, u_tint, sandLocal);
+
+        if (u_remote_active == 1) {
+            float rSharpness = max(0.2, u_remote_lineSharpness);
+            float rThickness = (0.05 + u_remote_amplitude * 0.1) / rSharpness;
+            float sandRemote = smoothstep(rThickness, 0.0, abs(chladniRemote));
+            // Remote pattern appears distinctly whenever remote player is actively sounding
+            sandRemote *= smoothstep(0.002, 0.08, u_remote_amplitude) * 0.85 + 0.15;
+            sandRemote *= mix(1.0, grain, min(u_remote_amplitude * 5.0, 1.0) * u_grainAmount);
+
+            if (localModal && remoteModal) {
+                // Physical duet superposition of both modal plates
+                float combThickness = 0.5 * (thickness + rThickness);
+                float combinedPattern = 0.5 * (chladniLocal + chladniRemote);
+                float combinedSand = smoothstep(combThickness, 0.0, abs(combinedPattern));
+                combinedSand *= smoothstep(0.0, 0.1, max(u_amplitude, u_remote_amplitude)) * 0.85 + 0.15;
+                combinedSand *= mix(1.0, grain, min(totalAmp * 5.0, 1.0) * u_grainAmount);
+
+                float ampTotal = max(0.001, u_amplitude + u_remote_amplitude);
+                vec3 duetTint = mix(u_tint, u_remote_tint, u_remote_amplitude / ampTotal);
+                float intersectGlow = sandLocal * sandRemote;
+                vec3 blendedTone = mix(duetTint, ivoryColor, clamp(intersectGlow * 0.6, 0.0, 0.6));
+                color = mix(bgColor, blendedTone, max(combinedSand, max(sandLocal * 0.65, sandRemote * 0.65)));
+            } else {
+                // Two interleaved mode pairs (subtractive or mixed)
+                float intersectGlow = sandLocal * sandRemote;
+                color = mix(color, u_remote_tint, sandRemote * 0.82);
+                color = mix(color, ivoryColor, intersectGlow * 0.55);
+            }
+        }
 
         // Rim lighting / Vignette (using original un-jittered st)
         float dist = length(st);
         float vignette = smoothstep(0.7, 1.8, dist);
         color = mix(color, rimColor, vignette * 0.5);
 
-        // Strike Marker: Subtle brass ripple ring indicating strike location & cancellation
+        // Local Strike Marker: Warm burnished brass ripple ring
         if (u_strike_time >= 0.0 && u_strike_time < 1.0) {
-            // Map strike position [0, 1] to screen space pos
             vec2 strikeSt = (u_strike_pos - 0.5) / 0.4;
             float dStrike = length(pos - strikeSt);
             float ringRadius = 0.02 + u_strike_time * 0.22;
             float ring = smoothstep(0.015, 0.002, abs(dStrike - ringRadius)) * (1.0 - u_strike_time);
-            
-            // Subtle glowing brass strike marker
             vec3 strikeColor = vec3(0.92, 0.78, 0.50);
             color = mix(color, strikeColor, ring * 0.75);
+        }
+
+        // Remote Strike Marker: Oxidized copper / verdigris ripple ring
+        if (u_remote_active == 1 && u_remote_strike_time >= 0.0 && u_remote_strike_time < 1.0) {
+            vec2 rStrikeSt = (u_remote_strike_pos - 0.5) / 0.4;
+            float drStrike = length(pos - rStrikeSt);
+            float rRingRadius = 0.02 + u_remote_strike_time * 0.22;
+            float rRing = smoothstep(0.015, 0.002, abs(drStrike - rRingRadius)) * (1.0 - u_remote_strike_time);
+            vec3 rStrikeColor = vec3(0.39, 0.68, 0.60); // Oxidized copper highlight (#4A7A6B family)
+            color = mix(color, rStrikeColor, rRing * 0.8);
         }
 
         fragColor = vec4(color, 1.0);
@@ -202,9 +286,20 @@
     activeModeMapping = visual.modeMapping;
   }
 
+  export function setRemoteVisualPreset(visual: VisualPreset) {
+    remoteTargetSharpness = visual.lineSharpness;
+    remoteModeMapping = visual.modeMapping;
+    remoteTargetTint = { ...visual.tint };
+  }
+
   export function triggerStrike(x: number, y: number) {
     lastStrikePos = { x, y };
     lastStrikeTimeMs = performance.now();
+  }
+
+  export function triggerRemoteStrike(x: number, y: number) {
+    remoteLastStrikePos = { x, y };
+    remoteLastStrikeTimeMs = performance.now();
   }
 
   function handlePlateClick(e: MouseEvent | TouchEvent) {
@@ -223,15 +318,17 @@
 
     triggerStrike(strikeX, strikeY);
 
+    const strikeFreq = audioEngine.currentFreq || 220;
     if (audioEngine.isReady) {
       if (audioEngine.engineMode === 'modal') {
-        audioEngine.strike(strikeX, strikeY, 0.9);
+        audioEngine.strike(strikeX, strikeY, 0.9, strikeFreq);
       } else {
-        // In subtractive mode, click toggles or triggers a brief note
-        audioEngine.noteOn(audioEngine.currentFreq || 220, 0.9);
-        setTimeout(() => audioEngine.noteOff(audioEngine.currentFreq || 220), 200);
+        // In subtractive mode, click triggers a brief note
+        audioEngine.noteOn(strikeFreq, 0.9);
+        setTimeout(() => audioEngine.noteOff(strikeFreq), 200);
       }
     }
+    dispatch('plateStrike', { x: strikeX, y: strikeY, velocity: 0.9, freq: strikeFreq });
   }
 
   function initWebGL() {
@@ -292,6 +389,18 @@
     u_mode_amp = gl.getUniformLocation(program, 'u_mode_amp');
     u_strike_pos = gl.getUniformLocation(program, 'u_strike_pos');
     u_strike_time = gl.getUniformLocation(program, 'u_strike_time');
+
+    // Phase 10 Shared Plate Uniforms
+    u_remote_active = gl.getUniformLocation(program, 'u_remote_active');
+    u_remote_engine_mode = gl.getUniformLocation(program, 'u_remote_engine_mode');
+    u_remote_amplitude = gl.getUniformLocation(program, 'u_remote_amplitude');
+    u_remote_n = gl.getUniformLocation(program, 'u_remote_n');
+    u_remote_m = gl.getUniformLocation(program, 'u_remote_m');
+    u_remote_lineSharpness = gl.getUniformLocation(program, 'u_remote_lineSharpness');
+    u_remote_tint = gl.getUniformLocation(program, 'u_remote_tint');
+    u_remote_mode_amp = gl.getUniformLocation(program, 'u_remote_mode_amp');
+    u_remote_strike_pos = gl.getUniformLocation(program, 'u_remote_strike_pos');
+    u_remote_strike_time = gl.getUniformLocation(program, 'u_remote_strike_time');
   }
 
   // Predefined modal pairs for various plate geometries
@@ -392,17 +501,63 @@
     currentTint.g += (targetTint.g - currentTint.g) * 0.05;
     currentTint.b += (targetTint.b - currentTint.b) * 0.05;
 
+    remoteCurrentSharpness += (remoteTargetSharpness - remoteCurrentSharpness) * 0.05;
+    remoteCurrentTint.r += (remoteTargetTint.r - remoteCurrentTint.r) * 0.05;
+    remoteCurrentTint.g += (remoteTargetTint.g - remoteCurrentTint.g) * 0.05;
+    remoteCurrentTint.b += (remoteTargetTint.b - remoteCurrentTint.b) * 0.05;
+
+    // Ensure players stay visually distinguishable within brass / copper / ivory palette
+    let rTintR = remoteCurrentTint.r;
+    let rTintG = remoteCurrentTint.g;
+    let rTintB = remoteCurrentTint.b;
+    const colorDist = Math.hypot(
+      rTintR - currentTint.r,
+      rTintG - currentTint.g,
+      rTintB - currentTint.b
+    );
+    if (colorDist < 0.22) {
+      // If local is green/copper dominant, shift remote to Burnished Pale Brass (#D4B896); else Oxidized Copper (#4A7A6B)
+      if (currentTint.g > currentTint.r * 1.1) {
+        rTintR = 0.83; rTintG = 0.72; rTintB = 0.59;
+      } else {
+        rTintR = 0.29; rTintG = 0.52; rTintB = 0.46;
+      }
+    }
+
     // Get audio data
     const { rms, freq } = audioEngine.getAnalysis();
     const modes = mapFreqToModes(freq, activeModeMapping);
+    const remote = audioEngine.getRemoteAnalysis();
 
     const isModal = audioEngine.engineMode === 'modal';
-    gl.uniform1i(u_engine_mode, isModal ? 1 : 0);
+    const isRemoteModal = remote.active && remote.engine === 'modal';
 
-    if (isModal) {
+    gl.uniform1i(u_engine_mode, isModal ? 1 : 0);
+    gl.uniform1i(u_remote_active, remote.active ? 1 : 0);
+    gl.uniform1i(u_remote_engine_mode, isRemoteModal ? 1 : 0);
+
+    if (isModal || isRemoteModal) {
       gl.uniform1i(u_mode_count, 32);
       gl.uniform2fv(u_mode_nm, audioEngine.getModeTable());
-      gl.uniform1fv(u_mode_amp, audioEngine.getModalAmplitudes());
+      if (isModal) {
+        gl.uniform1fv(u_mode_amp, audioEngine.getModalAmplitudes());
+      }
+      if (isRemoteModal) {
+        gl.uniform1fv(u_remote_mode_amp, remote.amplitudes);
+      }
+    }
+
+    if (remote.active) {
+      const rModes = mapFreqToModes(remote.freq, remoteModeMapping);
+      gl.uniform1f(u_remote_amplitude, remote.rms);
+      gl.uniform1f(u_remote_n, rModes.n);
+      gl.uniform1f(u_remote_m, rModes.m);
+      gl.uniform1f(u_remote_lineSharpness, remoteCurrentSharpness);
+      gl.uniform3f(u_remote_tint, rTintR, rTintG, rTintB);
+
+      const rStrikeElapsedSec = remoteLastStrikeTimeMs > 0 ? (time - remoteLastStrikeTimeMs) * 0.001 : 999.0;
+      gl.uniform2f(u_remote_strike_pos, remoteLastStrikePos.x, remoteLastStrikePos.y);
+      gl.uniform1f(u_remote_strike_time, rStrikeElapsedSec);
     }
 
     const strikeElapsedSec = lastStrikeTimeMs > 0 ? (time - lastStrikeTimeMs) * 0.001 : 999.0;

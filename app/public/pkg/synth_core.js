@@ -35,6 +35,21 @@ export class WasmSynth {
         wasm.wasmsynth_get_mode_table(this.__wbg_ptr, ptr0, len0, output_buffer);
     }
     /**
+     * @param {Float32Array} output_buffer
+     */
+    get_remote_mode_amplitudes(output_buffer) {
+        var ptr0 = passArrayF32ToWasm0(output_buffer, wasm.__wbindgen_malloc);
+        var len0 = WASM_VECTOR_LEN;
+        wasm.wasmsynth_get_remote_mode_amplitudes(this.__wbg_ptr, ptr0, len0, output_buffer);
+    }
+    /**
+     * @returns {number}
+     */
+    get_remote_rms() {
+        const ret = wasm.wasmsynth_get_remote_rms(this.__wbg_ptr);
+        return ret;
+    }
+    /**
      * @param {number} sample_rate
      */
     constructor(sample_rate) {
@@ -63,6 +78,133 @@ export class WasmSynth {
         var ptr0 = passArrayF32ToWasm0(output_buffer, wasm.__wbindgen_malloc);
         var len0 = WASM_VECTOR_LEN;
         wasm.wasmsynth_process(this.__wbg_ptr, ptr0, len0, output_buffer);
+    }
+    /**
+     * @returns {number}
+     */
+    remote_get_engine_mode() {
+        const ret = wasm.wasmsynth_remote_get_engine_mode(this.__wbg_ptr);
+        return ret;
+    }
+    remote_release_all() {
+        wasm.wasmsynth_remote_release_all(this.__wbg_ptr);
+    }
+    /**
+     * @param {number} attack_sec
+     * @param {number} decay_sec
+     * @param {number} sustain
+     * @param {number} release_sec
+     */
+    remote_set_adsr(attack_sec, decay_sec, sustain, release_sec) {
+        wasm.wasmsynth_remote_set_adsr(this.__wbg_ptr, attack_sec, decay_sec, sustain, release_sec);
+    }
+    /**
+     * @param {number} brightness
+     */
+    remote_set_brightness(brightness) {
+        wasm.wasmsynth_remote_set_brightness(this.__wbg_ptr, brightness);
+    }
+    /**
+     * @param {number} tilt
+     */
+    remote_set_damping_tilt(tilt) {
+        wasm.wasmsynth_remote_set_damping_tilt(this.__wbg_ptr, tilt);
+    }
+    /**
+     * @param {number} decay
+     */
+    remote_set_decay(decay) {
+        wasm.wasmsynth_remote_set_decay(this.__wbg_ptr, decay);
+    }
+    /**
+     * @param {number} feedback
+     */
+    remote_set_delay_feedback(feedback) {
+        wasm.wasmsynth_remote_set_delay_feedback(this.__wbg_ptr, feedback);
+    }
+    /**
+     * @param {number} delay_ms
+     */
+    remote_set_delay_time(delay_ms) {
+        wasm.wasmsynth_remote_set_delay_time(this.__wbg_ptr, delay_ms);
+    }
+    /**
+     * @param {number} cents
+     */
+    remote_set_detune(cents) {
+        wasm.wasmsynth_remote_set_detune(this.__wbg_ptr, cents);
+    }
+    /**
+     * @param {boolean} enabled
+     */
+    remote_set_enabled(enabled) {
+        wasm.wasmsynth_remote_set_enabled(this.__wbg_ptr, enabled);
+    }
+    /**
+     * @param {number} mode
+     */
+    remote_set_engine_mode(mode) {
+        wasm.wasmsynth_remote_set_engine_mode(this.__wbg_ptr, mode);
+    }
+    /**
+     * @param {number} cutoff
+     */
+    remote_set_filter_cutoff(cutoff) {
+        wasm.wasmsynth_remote_set_filter_cutoff(this.__wbg_ptr, cutoff);
+    }
+    /**
+     * @param {number} resonance
+     */
+    remote_set_filter_resonance(resonance) {
+        wasm.wasmsynth_remote_set_filter_resonance(this.__wbg_ptr, resonance);
+    }
+    /**
+     * @param {number} gain
+     */
+    remote_set_master_gain(gain) {
+        wasm.wasmsynth_remote_set_master_gain(this.__wbg_ptr, gain);
+    }
+    /**
+     * @param {number} mat_id
+     */
+    remote_set_material(mat_id) {
+        wasm.wasmsynth_remote_set_material(this.__wbg_ptr, mat_id);
+    }
+    /**
+     * @param {number} count
+     */
+    remote_set_mode_count(count) {
+        wasm.wasmsynth_remote_set_mode_count(this.__wbg_ptr, count);
+    }
+    /**
+     * @param {number} mix
+     */
+    remote_set_reverb_mix(mix) {
+        wasm.wasmsynth_remote_set_reverb_mix(this.__wbg_ptr, mix);
+    }
+    /**
+     * @param {number} waveform
+     */
+    remote_set_waveform(waveform) {
+        wasm.wasmsynth_remote_set_waveform(this.__wbg_ptr, waveform);
+    }
+    /**
+     * @param {number} x
+     * @param {number} y
+     * @param {number} velocity
+     * @param {number} freq
+     */
+    remote_strike(x, y, velocity, freq) {
+        wasm.wasmsynth_remote_strike(this.__wbg_ptr, x, y, velocity, freq);
+    }
+    /**
+     * @param {number} freq
+     * @param {number} cutoff
+     * @param {number} reverb
+     * @param {boolean} gate
+     */
+    remote_voice_state(freq, cutoff, reverb, gate) {
+        wasm.wasmsynth_remote_voice_state(this.__wbg_ptr, freq, cutoff, reverb, gate);
     }
     /**
      * @param {number} attack_sec

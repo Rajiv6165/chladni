@@ -113,6 +113,10 @@ impl AdsREnvelope {
     pub fn is_active(&self) -> bool {
         self.state != EnvelopeState::Idle
     }
+
+    pub fn is_releasing_or_idle(&self) -> bool {
+        self.state == EnvelopeState::Release || self.state == EnvelopeState::Idle
+    }
 }
 
 pub struct SvfFilter {
@@ -229,6 +233,17 @@ impl Voice {
 
     pub fn note_off(&mut self) {
         self.envelope.note_off();
+    }
+
+    pub fn set_frequency(&mut self, freq: f32) {
+        let clamped = freq.clamp(20.0, self.sample_rate * 0.45);
+        self.note_freq = clamped;
+        self.phase_inc = clamped / self.sample_rate;
+        self.update_phase2_inc();
+    }
+
+    pub fn is_gated(&self) -> bool {
+        self.active && !self.envelope.is_releasing_or_idle()
     }
 
     fn update_phase2_inc(&mut self) {

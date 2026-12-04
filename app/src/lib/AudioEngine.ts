@@ -28,6 +28,13 @@ export class AudioEngine {
     modeTable: Float32Array = new Float32Array(64);
     onModalAmplitudes?: (amps: Float32Array) => void;
 
+    // Phase 10 Remote Player state
+    remoteEnabled: boolean = false;
+    remoteEngineMode: EngineType = 'subtractive';
+    remoteFreq: number = 220;
+    remoteRms: number = 0;
+    remoteModalAmplitudes: Float32Array = new Float32Array(32);
+
     analyserNode: AnalyserNode | null = null;
     targetFreq: number = 0;
     currentFreq: number = 0;
@@ -48,7 +55,7 @@ export class AudioEngine {
 
         try {
             // Load synth and recorder worklets relative to current location for GitHub Pages compatibility
-            const workletUrl = new URL('worklet.js?v=10', window.location.href).href;
+            const workletUrl = new URL('worklet.js?v=12', window.location.href).href;
             const recorderWorkletUrl = new URL('recorder-worklet.js?v=1', window.location.href).href;
             await this.audioCtx.audioWorklet.addModule(workletUrl);
             await this.audioCtx.audioWorklet.addModule(recorderWorkletUrl);
@@ -104,7 +111,7 @@ export class AudioEngine {
             };
 
             // Load WASM from location relative to current page for GitHub Pages compatibility
-            const wasmUrl = new URL('pkg/synth_core_bg.wasm?v=11', window.location.href).href;
+            const wasmUrl = new URL('pkg/synth_core_bg.wasm?v=12', window.location.href).href;
             const response = await fetch(wasmUrl);
             const buffer = await response.arrayBuffer();
             const wasmModule = await WebAssembly.compile(buffer);
@@ -121,6 +128,13 @@ export class AudioEngine {
                     this.modalAmplitudes.set(msg.amplitudes);
                     if (this.onModalAmplitudes) {
                         this.onModalAmplitudes(this.modalAmplitudes);
+                    }
+                } else if (msg?.type === 'remote_telemetry') {
+                    if (typeof msg.rms === 'number') {
+                        this.remoteRms = msg.rms;
+                    }
+                    if (Array.isArray(msg.amplitudes)) {
+                        this.remoteModalAmplitudes.set(msg.amplitudes);
                     }
                 }
             };
@@ -366,6 +380,83 @@ export class AudioEngine {
         }
 
         return { rms, freq: this.currentFreq };
+    }
+
+    // --- Phase 10 Remote Player Control Methods ---
+
+    setRemoteEnabled(enabled: boolean) {
+        this.remoteEnabled = enabled;
+        if (!enabled) {
+            this.remoteRms = 0;
+            this.remoteModalAmplitudes.fill(0);
+        }
+        if (!this.synthWorkletNode || !this.isReady) return;
+        this.synthWorkletNode.port.postMessage({ type: 'remote_set_enabled', enabled });
+    }
+
+    remoteReleaseAll() {
+        if (!this.synthWorkletNode || !this.isReady) return;
+        this.synthWorkletNode.port.postMessage({ type: 'remote_release_all' });
+    }
+
+    remoteVoiceState(freq: number, cutoff: number, reverb: number, gate: boolean) {
+        if (!this.remoteEnabled) return;
+        if (freq > 0) {
+            this.remoteFreq = freq;
+        }
+        if (!this.synthWorkletNode || !this.isReady) return;
+        this.synthWorkletNode.port.postMessage({
+            type: 'remote_voice_state',
+            freq,
+            cutoff,
+            reverb,
+            gate,
+        });
+    }
+
+    remoteStrike(x: number, y: number, velocity: number, freq: number) {
+        if (!this.remoteEnabled) return;
+        if (freq > 0) {
+            this.remoteFreq = freq;
+        }
+        if (!this.synthWorkletNode || !this.isReady) return;
+        this.synthWorkletNode.port.postMessage({
+            type: 'remote_strike',
+            x,
+            y,
+            velocity,
+            freq,
+        });
+    }
+
+    applyRemoteSoundPreset(sound: SoundPreset, engine: EngineType = 'subtractive', modal?: ModalPreset) {
+        this.remoteEngineMode = engine;
+        if (!this.synthWorkletNode || !this.isReady) return;
+        const waveformNumber = WAVEFORM_MAP[sound.waveform] ?? 0;
+        const modalPayload = modal ? {
+            ...modal,
+            materialNumber: MATERIAL_MAP[modal.material] ?? 1
+        } : undefined;
+
+        this.synthWorkletNode.port.postMessage({
+            type: 'apply_remote_preset',
+            engine,
+            sound: {
+                ...sound,
+                waveformNumber
+            },
+            modal: modalPayload
+        });
+    }
+
+    getRemoteAnalysis(): { active: boolean; engine: EngineType; rms: number; freq: number; amplitudes: Float32Array } {
+        return {
+            active: this.remoteEnabled,
+            engine: this.remoteEngineMode,
+            rms: this.remoteRms,
+            freq: this.remoteFreq,
+            amplitudes: this.remoteModalAmplitudes,
+        };
     }
 }
 

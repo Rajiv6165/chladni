@@ -16,6 +16,7 @@ Chladni is a browser-based, touchless polyphonic synthesizer and interactive cym
 - 🏷️ **Preset Plates (Phase 7 & 9):** 10 hand-tuned factory plates (6 subtractive + 4 physical modal plates) bundling sound, visual character, and gesture response with instant parameter ramping.
 - 🎛️ **Brass Instrument Aesthetic:** An immersive, bespoke UI featuring custom SVG rotary dials adapting dynamically to active engine mode (Decay/Brightness vs Cutoff/Resonance).
 - 🎙️ **Session Recording & Export (Phase 8):** Lossless 16-bit PCM WAV capture via zero-allocation `AudioWorklet` tapped after the master limiter, alongside synchronized 60fps canvas video (`MediaRecorder` with VP9/VP8/Opus or MP4 fallback).
+- 🔗 **Shared Plate Duets (Phase 10):** Serverless peer-to-peer two-player jam sessions over WebRTC (`RTCDataChannel`s only — zero audio/video leaves the device) with manual signaling, dual synth paths, and live dual-player WebGL2 superposition.
 - 🚀 **100% Client-Side:** No servers, no paid APIs. Runs securely in your browser.
 
 ## Tech Stack
@@ -36,27 +37,31 @@ graph TD
         PlateRack[Plate Selector Rack] --> |Active Preset v2| UI
         PlateRack --> |Visual Uniforms & Engine Mode| Shader[GLSL Chladni Shader]
         PlateRack --> |Gesture Tuning| GM
-        UI --> |Note On/Off & Modal Strike Commands| MsgPort1[Message Port]
+        UI --> |Local Voice & Strike Commands| MsgPort1[Message Port]
         ClickTap[Canvas Click / Tap Fallback] --> |Strike x,y,vel| UI
+        PeerLink[PeerLink WebRTC Manager] <--> |Untrusted Control JSON Only| RemotePeer((Remote Peer Browser))
+        UI --> |30Hz Quantized Voice & Strikes| PeerLink
+        PeerLink --> |Validated & Smoothed Remote State| MsgPort1
+        PeerLink --> |Remote Visual Preset & Strikes| Shader
         RecCtrl[Record Control] --> |Start / Stop| MediaRec[MediaRecorder]
         RecCtrl --> |Transfer Pool| RecNode[Recorder Worklet Node]
     end
 
     subgraph Audio Thread [AudioWorklet]
         MsgPort2[Message Port] --> Host[AudioWorklet Host]
-        Host --> |Smoothed Params| Rust[Rust/WASM Dual Engine]
-        Rust --> |Subtractive Voice Bank| Limiter[Master Limiter Compressor]
-        Rust --> |Modal Resonator Bank| Limiter
-        Rust -.-> |60Hz Live Mode Amplitudes| Host
-        Host -.-> |postMessage modal_amplitudes| MsgPort2
+        Host --> |Local + Remote Params| Rust[Rust/WASM Dual Player Engine]
+        Rust --> |Local PlayerEngine| Limiter[Master Limiter Compressor]
+        Rust --> |Remote PlayerEngine| Limiter
+        Rust -.-> |60Hz Local + Remote Telemetry| Host
+        Host -.-> |postMessage telemetry| MsgPort2
         Limiter --> AudioOut[AudioContext Destination]
         Limiter --> |Post-Limiter Tap| RecNode
         Limiter --> |Post-Limiter Tap| MediaDest[MediaStream Destination]
     end
 
     subgraph GPU & Video Pipeline [WebGL2 & Canvas]
-        MsgPort1 -.-> |Live Modal Amplitudes| Shader
-        Shader --> |Modal Superposition / Chladni| Canvas[Plate Canvas]
+        MsgPort1 -.-> |Live Local + Remote Modal Amplitudes| Shader
+        Shader --> |Duet Superposition / Interleaved Modes| Canvas[Plate Canvas]
         Canvas --> |captureStream 60fps| MediaRec
         MediaDest --> |Audio Track| MediaRec
         RecNode --> |Zero-Copy PCM Transfer| WavEnc[WAV Encoder]
@@ -221,12 +226,40 @@ npm run dev
 ```
 Open `http://localhost:5173` in your browser.
 
+## Play Together (Phase 10: Shared Plate)
+
+Chladni supports zero-server two-person jam sessions over **WebRTC** (`RTCPeerConnection` + dual `RTCDataChannel`s). Each peer runs a complete local copy of the Rust/WASM synthesizer and renders both players onto the shared Chladni plate simultaneously.
+
+### How to Connect (Serverless Manual Signaling)
+1. Click **LINK** in the brass plate rack (`Create Invite`). Wait for ICE gathering to finish, then copy the compact invite code (`CH1....`) or share the `#link=...` URL.
+2. Your partner opens the `#link=...` URL (or pastes the code into **JOIN SESSION**), clicks **Accept Invite & Create Answer**, and sends back their Answer code.
+3. Paste the Answer code into **Complete Connection** on the host side. The `#link=` hash is automatically cleared from the address bar immediately upon load.
+
+### Privacy Model
+- **Zero Audio/Video Transmission:** Only tiny JSON control events leave your device. **Your webcam video stream, MediaPipe hand landmarks, and audio PCM never touch the network.**
+- **Strict Peer Isolation:** Every incoming packet is treated as untrusted—schema-validated, type/range clamped, rate-limited per message type, capped at `8192` bytes, and ignored before `hello` handshake. A remote peer can only drive the remote voice engine and cannot trigger recording, downloads, or mutate your local preset unless you explicitly click **SYNC PLATE**.
+
+### Control Protocol (v1)
+- **Unordered Unreliable Channel (`voice-unreliable`, `maxRetransmits: 0`):** Sends delta-compressed, quantized `voice-state` frames (`t: "v"`, 16-bit sequence counter `s`, `pitch` quantized to 0.1 Hz, `cutoff` integer Hz, `reverb` 0.001 steps, `gate`) at **30 Hz** (~1.02 KB/s active, ~0.15 KB/s idle). Out-of-order stale frames are dropped and jitter is smoothed at 60 Hz (`tau = 35 ms`) with an automatic **2-second stuck-note release watchdog**.
+- **Ordered Reliable Channel (`control-reliable`):** Transports `hello` (version check + display name + plate summary), modal `strike` (`x`, `y`, `vel`, `freq`), `plate-change` (validated via Phase 7/9 `validatePlatePreset`), and 1 Hz `ping`/`pong` RTT probes.
+
+### NAT Limitations & Latency
+- **STUN-Only (No TURN Relay):** Uses configurable free public STUN servers (`stun.l.google.com:19302`, `stun1.l.google.com:19302`, `stun.cloudflare.com:3478`). Connections can fail behind strict enterprise firewalls or symmetric NATs because no TURN relay server is used.
+- **Latency Sensitivity:** Musical synchronization depends directly on network round-trip time (displayed live in Cormorant numerals in the LINK HUD). Sub-40 ms RTT supports tight rhythmic play; higher RTT works well for ambient and evolving cymatic textures.
+
+### Phase 10 Measurements
+- **WASM Audio CPU Cost (Solo vs Duet @ 48 kHz, 128-sample quantum budget = 2667 µs):**
+  - Solo Subtractive: **12.29 µs** (`0.46%` budget) -> Duet Subtractive: **23.80 µs** (`0.89%` budget)
+  - Solo Modal (8 voices × 16 modes): **14.47 µs** (`0.54%` budget) -> Duet Modal (both 8×16): **28.26 µs** (`1.06%` budget)
+- **Measured Loopback Telemetry:** `2 ms` RTT; `0.15 KB/s` idle heartbeat; `1.02 KB/s` (`30 msgs/s`) active quantized control stream.
+- **Binary & Bundle Size:** `synth_core_bg.wasm` = **73,697 bytes** (+7.4 KB over Phase 9); production JS bundle = **309.51 KB** (**96.60 KB** gzipped, +11.26 KB gzipped over Phase 9).
+
 ## Testing & Verification
 ```bash
-# Run Rust synth-core unit tests (8 tests: waveforms, ADSR, feedback clamp, stability)
+# Run Rust synth-core unit tests (15 tests: waveforms, ADSR, feedback clamp, modal physics, remote duet & stuck-note release)
 cargo test --manifest-path synth-core/Cargo.toml
 
-# Run frontend Vitest suite (20 tests: WAV encoder, preset validation, storage, import/export)
+# Run frontend Vitest suite (36 tests: WAV encoder, preset v1/v2 validation, WebRTC protocol, clamping, rate-limiting, interpolator, PeerLink lifecycle)
 cd app && npm test
 
 # Type-check and lint

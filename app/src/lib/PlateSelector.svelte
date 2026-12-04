@@ -15,11 +15,13 @@
 
   export let activePlate: PlatePreset = FACTORY_PLATES[0];
   export let isModified: boolean = false;
+  export let isLinkConnected: boolean = false;
 
   const dispatch = createEventDispatcher<{
     selectPlate: PlatePreset;
     revertPlate: void;
     saveAsPlate: { name: string; description: string };
+    openLink: void;
   }>();
 
   let userPlates: PlatePreset[] = [];
@@ -385,6 +387,16 @@
       </button>
       <button class="rack-btn" on:click={shareCurrentPlate} title="Copy shareable plate link to clipboard">
         SHARE
+      </button>
+      <button
+        class="rack-btn link-btn"
+        class:connected={isLinkConnected}
+        on:click={() => dispatch('openLink')}
+        title="Open Shared Plate WebRTC peer link panel"
+        aria-label="Open Shared Plate Peer Link"
+      >
+        <span class="link-dot" class:lit={isLinkConnected} aria-hidden="true"></span>
+        LINK
       </button>
     </div>
   </div>
@@ -752,6 +764,29 @@
   .tab-led.lit {
     background: #4ade80;
     box-shadow: 0 0 6px #4ade80;
+  }
+
+  .rack-btn.link-btn {
+    border-color: var(--color-plate-accent);
+  }
+
+  .rack-btn.link-btn.connected {
+    background: rgba(74, 122, 107, 0.35);
+    color: var(--color-ivory);
+  }
+
+  .link-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #3a2e22;
+    border: 1px solid var(--color-brass-highlight);
+  }
+
+  .link-dot.lit {
+    background: var(--color-plate-accent);
+    border-color: var(--color-ivory);
+    box-shadow: 0 0 6px var(--color-plate-accent);
   }
 
   .rack-toast {

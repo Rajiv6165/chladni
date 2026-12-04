@@ -381,6 +381,10 @@ impl ModalPlateEngine {
         voice.strike(x, y, velocity, self.brightness);
     }
 
+    pub fn has_active_voices(&self) -> bool {
+        self.voices.iter().any(|v| v.active)
+    }
+
     // Allocation-free per-sample processing loop
     pub fn process(&mut self) -> f32 {
         let mut mixed = 0.0;
