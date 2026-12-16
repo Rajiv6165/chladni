@@ -35,6 +35,10 @@ export class AudioEngine {
     remoteRms: number = 0;
     remoteModalAmplitudes: Float32Array = new Float32Array(32);
 
+    // Phase 11 MIDI Mute toggle state
+    localMuted: boolean = false;
+    private localPresetMasterGain: number = 1.0;
+
     analyserNode: AnalyserNode | null = null;
     targetFreq: number = 0;
     currentFreq: number = 0;
@@ -280,8 +284,21 @@ export class AudioEngine {
     }
 
     setMasterGain(value: number) {
+        this.localPresetMasterGain = value;
         if (!this.synthWorkletNode || !this.isReady) return;
-        this.synthWorkletNode.port.postMessage({ type: 'set_master_gain', value });
+        this.synthWorkletNode.port.postMessage({
+            type: 'set_master_gain',
+            value: this.localMuted ? 0 : value
+        });
+    }
+
+    setLocalMuted(muted: boolean) {
+        this.localMuted = muted;
+        if (!this.synthWorkletNode || !this.isReady) return;
+        this.synthWorkletNode.port.postMessage({
+            type: 'set_master_gain',
+            value: muted ? 0 : this.localPresetMasterGain
+        });
     }
 
     // Phase 9 Modal Engine controls
@@ -344,6 +361,7 @@ export class AudioEngine {
 
     applySoundPreset(sound: SoundPreset, engine: EngineType = 'subtractive', modal?: ModalPreset) {
         this.engineMode = engine;
+        this.localPresetMasterGain = sound.masterGain;
         if (!this.synthWorkletNode || !this.isReady) return;
         const waveformNumber = WAVEFORM_MAP[sound.waveform] ?? 0;
         const modalPayload = modal ? {
@@ -356,6 +374,7 @@ export class AudioEngine {
             engine,
             sound: {
                 ...sound,
+                masterGain: this.localMuted ? 0 : sound.masterGain,
                 waveformNumber
             },
             modal: modalPayload
@@ -373,10 +392,13 @@ export class AudioEngine {
         for (let i = 0; i < this.timeDomainData.length; i++) {
             sumSquares += this.timeDomainData[i] * this.timeDomainData[i];
         }
-        const rms = Math.sqrt(sumSquares / this.timeDomainData.length);
+        let rms = Math.sqrt(sumSquares / this.timeDomainData.length);
 
         if (this.targetFreq > 0) {
             this.currentFreq = this.currentFreq + (this.targetFreq - this.currentFreq) * this.freqEmaAlpha;
+            if (this.localMuted) {
+                rms = Math.max(rms, 0.28);
+            }
         }
 
         return { rms, freq: this.currentFreq };

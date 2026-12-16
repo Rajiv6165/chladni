@@ -10,6 +10,13 @@
   import TakePanel from "./lib/TakePanel.svelte";
   import PlateSelector from "./lib/PlateSelector.svelte";
   import LinkPanel from "./lib/LinkPanel.svelte";
+  import MidiPanel from "./lib/MidiPanel.svelte";
+  import {
+    MidiController,
+    isWebMidiSupported,
+    type MidiTelemetry,
+  } from "./lib/MidiController";
+  import type { MidiSettings } from "./lib/midiMapping";
   import {
     PeerLink,
     type LinkState,
@@ -129,6 +136,24 @@
   let isLocalGateActive = false;
   const peerLink = new PeerLink();
 
+  // Phase 11 Web MIDI Output state
+  let isMidiOpen = false;
+  const midiController = new MidiController();
+  let midiSettings: MidiSettings = midiController.settings;
+  let midiTelemetry: MidiTelemetry = {
+    status: isWebMidiSupported() ? "disabled" : "unsupported",
+    statusMessage: midiController.statusMessage,
+    ports: [],
+    lastMessage: "—",
+    messagesPerSec: 0,
+    activitySeq: 0,
+  };
+
+  function ftom(freqHz: number): number {
+    if (!Number.isFinite(freqHz) || freqHz <= 0) return 60;
+    return 69 + 12 * Math.log2(freqHz / 440);
+  }
+
   $: cutoffActual = 100 * Math.pow(10, 2 * cutoffNorm); // 100 to 10000 Hz
   $: modalDecayActual = 0.1 + modalDecayNorm * 9.9;
   $: modalBrightnessActual = 0.1 + modalBrightnessNorm * 0.9;
@@ -227,6 +252,7 @@
     visualizerComponent?.setVisualPreset(plate.visual);
     gestureMapper.setGesturePreset(plate.gesture);
     peerLink.setLocalPlate(plate);
+    midiController.releaseAllNotes();
 
     isPlateModified = false;
     setTimeout(() => {
@@ -400,10 +426,22 @@
       );
     }
 
+    // Wire up Phase 11 MIDI Controller callbacks
+    midiController.setCallbacks({
+      onTelemetry: (t) => {
+        midiTelemetry = t;
+      },
+      onSettingsChange: (s) => {
+        midiSettings = s;
+        audioEngine.setLocalMuted(s.enabled && s.muteLocalAudio);
+      },
+    });
+
     document.addEventListener("visibilitychange", handleVisibilityChange);
   });
 
   onDestroy(() => {
+    midiController.disable();
     peerLink.disconnect();
     if (recorder.state === "recording") {
       recorder.stopRecording();
@@ -421,6 +459,7 @@
 
   function handleVisibilityChange() {
     if (document.hidden) {
+      midiController.releaseAllNotes();
       if (recorder.state === "recording") {
         recorder.stopRecording("backgrounded");
       }
@@ -514,10 +553,11 @@
 
         if (activePlate.engine === "modal") {
           if (mapped.strikeEvent) {
-            const strikeFreq =
+            const pitchFloat =
               mapped.pitch !== undefined
-                ? audioEngine.mtof(mapped.pitch)
-                : currentNoteFreq || 220;
+                ? mapped.pitch
+                : ftom(currentNoteFreq || 220);
+            const strikeFreq = audioEngine.mtof(pitchFloat);
             currentNoteFreq = strikeFreq;
             audioEngine.strike(
               mapped.strikeEvent.x,
@@ -535,6 +575,11 @@
               mapped.strikeEvent.velocity,
               currentNoteFreq,
             );
+            midiController.sendModalStrike(
+              pitchFloat,
+              mapped.strikeEvent.x,
+              mapped.strikeEvent.velocity,
+            );
           } else if (mapped.pitch !== undefined) {
             currentNoteFreq = audioEngine.mtof(mapped.pitch);
             audioEngine.targetFreq = currentNoteFreq;
@@ -546,24 +591,40 @@
               Math.min(1, Math.log10(mapped.cutoff / 100) / 2),
             );
           }
+          if (midiSettings.enabled) {
+            const cutNorm =
+              mapped.cutoff !== undefined
+                ? Math.max(0, Math.min(1, Math.log10(mapped.cutoff / 100) / 2))
+                : undefined;
+            midiController.updateControls(cutNorm, mapped.reverb);
+          }
         } else {
           if (mapped.noteOnEvent && mapped.pitch !== undefined) {
             currentNoteFreq = audioEngine.mtof(mapped.pitch);
             audioEngine.noteOn(currentNoteFreq, 1.0);
             isLocalGateActive = true;
-          } else if (mapped.noteOffEvent && currentNoteFreq !== 0) {
-            audioEngine.noteOff(currentNoteFreq);
-            currentNoteFreq = 0;
+            midiController.noteOn(mapped.pitch, mapped.noteVelocity ?? 0.75);
+          } else if (mapped.noteOffEvent) {
+            if (currentNoteFreq !== 0) {
+              audioEngine.noteOff(currentNoteFreq);
+              currentNoteFreq = 0;
+            }
             isLocalGateActive = false;
+            midiController.noteOff();
           } else if (gestureMapper.isNoteOn && mapped.pitch !== undefined) {
             currentNoteFreq = audioEngine.mtof(mapped.pitch);
+            midiController.updateHoldPitch(mapped.pitch);
           }
 
           // Only update from gestures if user is not actively dragging the dial
-          if (mapped.cutoff !== undefined && !isDraggingCutoff) {
-            // mapped.cutoff is 100 to 10000. Inverse map to 0-1
-            cutoffNorm = Math.log10(mapped.cutoff / 100) / 2;
+          let gestCutNorm: number | undefined = undefined;
+          if (mapped.cutoff !== undefined) {
+            gestCutNorm = Math.log10(mapped.cutoff / 100) / 2;
+            if (!isDraggingCutoff) {
+              cutoffNorm = gestCutNorm;
+            }
           }
+          midiController.updateControls(gestCutNorm, mapped.reverb);
         }
 
         if (mapped.reverb !== undefined && !isDraggingReverb) {
@@ -616,6 +677,13 @@
         e.detail.freq,
       );
     }
+    if (midiSettings.enabled) {
+      midiController.sendModalStrike(
+        ftom(e.detail.freq),
+        e.detail.x,
+        e.detail.velocity,
+      );
+    }
   }
 </script>
 
@@ -641,11 +709,40 @@
       {activePlate}
       isModified={isPlateModified}
       isLinkConnected={linkState === "connected"}
+      isMidiActive={midiSettings.enabled && midiTelemetry.status === "ready"}
       on:selectPlate={handleSelectPlate}
       on:revertPlate={handleRevertPlate}
       on:saveAsPlate={handleSaveAsPlate}
       on:openLink={() => {
         isLinkOpen = true;
+      }}
+      on:openMidi={() => {
+        isMidiOpen = true;
+      }}
+    />
+
+    <!-- Phase 11 Web MIDI Output Panel -->
+    <MidiPanel
+      bind:isOpen={isMidiOpen}
+      settings={midiSettings}
+      telemetry={midiTelemetry}
+      on:enable={() => {
+        midiController.enable();
+      }}
+      on:disable={() => {
+        midiController.disable();
+      }}
+      on:selectPort={(e) => {
+        midiController.selectPort(e.detail);
+      }}
+      on:updateSettings={(e) => {
+        midiController.updateSettings(e.detail);
+      }}
+      on:panic={() => {
+        midiController.panic();
+      }}
+      on:close={() => {
+        isMidiOpen = false;
       }}
     />
 

@@ -17,6 +17,7 @@ Chladni is a browser-based, touchless polyphonic synthesizer and interactive cym
 - 🎛️ **Brass Instrument Aesthetic:** An immersive, bespoke UI featuring custom SVG rotary dials adapting dynamically to active engine mode (Decay/Brightness vs Cutoff/Resonance).
 - 🎙️ **Session Recording & Export (Phase 8):** Lossless 16-bit PCM WAV capture via zero-allocation `AudioWorklet` tapped after the master limiter, alongside synchronized 60fps canvas video (`MediaRecorder` with VP9/VP8/Opus or MP4 fallback).
 - 🔗 **Shared Plate Duets (Phase 10):** Serverless peer-to-peer two-player jam sessions over WebRTC (`RTCDataChannel`s only — zero audio/video leaves the device) with manual signaling, dual synth paths, and live dual-player WebGL2 superposition.
+- 🎹 **Web MIDI Output (Phase 11):** Drive external hardware synths and DAWs (Ableton, Logic, Reaper via IAC/loopMIDI) with 14-bit Pitch Bend or Scale Snap quantization, configurable CCs, per-port safety release, and PANIC (All Notes Off).
 - 🚀 **100% Client-Side:** No servers, no paid APIs. Runs securely in your browser.
 
 ## Tech Stack
@@ -254,12 +255,39 @@ Chladni supports zero-server two-person jam sessions over **WebRTC** (`RTCPeerCo
 - **Measured Loopback Telemetry:** `2 ms` RTT; `0.15 KB/s` idle heartbeat; `1.02 KB/s` (`30 msgs/s`) active quantized control stream.
 - **Binary & Bundle Size:** `synth_core_bg.wasm` = **73,697 bytes** (+7.4 KB over Phase 9); production JS bundle = **309.51 KB** (**96.60 KB** gzipped, +11.26 KB gzipped over Phase 9).
 
+## MIDI Output (Phase 11)
+
+Chladni can transmit real-time performance events over the **Web MIDI API** to control external hardware synthesizers or desktop DAWs—without sysex permissions, MIDI input, or any server.
+
+### Enabling & Connecting to a DAW
+1. Click **MIDI** in the brass plate rack and press **ENABLE WEB MIDI**. (Web MIDI permission is requested strictly on explicit click—never automatically on page load.)
+2. Choose an output port and MIDI channel (`1–16`).
+   - **Windows Routing:** Create a virtual port with [loopMIDI](https://www.tobias-erichsen.de/software/loopmidi.html), select it in Chladni's **Output Port** dropdown, and enable that port as a MIDI Track input in Ableton Live / FL Studio / Reaper / Bitwig.
+   - **macOS Routing:** Enable the built-in **IAC Driver** inside *Audio MIDI Setup*, then select **IAC Driver Bus 1** in Chladni and your DAW.
+3. Toggle **Mute internal synth audio while sending MIDI** if you want to hear only your external synthesizer while still seeing live Chladni visualizations on screen.
+
+### Gesture-to-MIDI Mapping Table
+
+| Mode / Hand | Gesture Action | MIDI Output Message | Details |
+|---|---|---|---|
+| **Left Hand (Subtractive Gate)** | Pinch-Open -> Release | **Note-On / Note-Off** | Speed mapped to velocity (`1..127`, never `0`). |
+| **Left Hand (Continuous Pitch)** | Vertical Height (Hold) | **Note + 14-bit Pitch Bend** | Anchored note + 14-bit Pitch Bend `[0..16383]` (default `±2` semitones; matches standard DAW bend range). |
+| **Left Hand (Scale Snap)** | Vertical Height (Hold) | **Quantized Scale Notes** | Snaps to **Major**, **Minor**, **Pentatonic**, or **Chromatic** around chosen Root (`C–B`); emits Note-On before old Note-Off so notes never stick. |
+| **Right Hand X** | Horizontal Sweep | **Cutoff CC** (default `CC 74`) | Throttled (`≤45 Hz` configurable) with deadband (`≥2`) to avoid USB/BLE flooding. |
+| **Right Hand Y / Size** | Hand Proximity | **Reverb CC** (default `CC 91`) | Configurable CC (`0..119`). |
+| **Modal Plate Strike** | Pinch-Open / Plate Click | **Note-On + Auto Note-Off + Strike X CC** | Sends **Strike X CC** (default `CC 10`) + velocity-mapped Note-On followed by automatic Note-Off (`40–2000 ms`, default `180 ms`). |
+
+### Safety, Privacy & Browser Support
+- **Privacy & One-Way Isolation:** MIDI output transmits **only** local note and control bytes to the output port you selected (no sysex, no MIDI input, and remote WebRTC peers never trigger MIDI output).
+- **Stuck-Note Safety:** Tracked active notes automatically receive matching Note-Off on gate release, engine/plate switches, port changes or disconnects (`statechange`), tab hide, page unload, and **PANIC** (`CC 123` All Notes Off + `CC 120` All Sound Off).
+- **Browser Support:** Requires **Web MIDI over HTTPS** (supported in Chrome, Edge, Opera, and Firefox desktop with site prompt; Safari/iOS and restricted environments gracefully show *"MIDI is not supported in this browser."* without affecting solo play).
+
 ## Testing & Verification
 ```bash
 # Run Rust synth-core unit tests (15 tests: waveforms, ADSR, feedback clamp, modal physics, remote duet & stuck-note release)
 cargo test --manifest-path synth-core/Cargo.toml
 
-# Run frontend Vitest suite (36 tests: WAV encoder, preset v1/v2 validation, WebRTC protocol, clamping, rate-limiting, interpolator, PeerLink lifecycle)
+# Run frontend Vitest suite (45 tests: WAV encoder, preset v1/v2, WebRTC protocol, MIDI mapping math & stuck-note guards)
 cd app && npm test
 
 # Type-check and lint

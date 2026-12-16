@@ -16,12 +16,14 @@
   export let activePlate: PlatePreset = FACTORY_PLATES[0];
   export let isModified: boolean = false;
   export let isLinkConnected: boolean = false;
+  export let isMidiActive: boolean = false;
 
   const dispatch = createEventDispatcher<{
     selectPlate: PlatePreset;
     revertPlate: void;
     saveAsPlate: { name: string; description: string };
     openLink: void;
+    openMidi: void;
   }>();
 
   let userPlates: PlatePreset[] = [];
@@ -397,6 +399,16 @@
       >
         <span class="link-dot" class:lit={isLinkConnected} aria-hidden="true"></span>
         LINK
+      </button>
+      <button
+        class="rack-btn link-btn"
+        class:connected={isMidiActive}
+        on:click={() => dispatch('openMidi')}
+        title="Open Web MIDI Output panel"
+        aria-label="Open Web MIDI Output"
+      >
+        <span class="link-dot" class:lit={isMidiActive} aria-hidden="true"></span>
+        MIDI
       </button>
     </div>
   </div>

@@ -21,6 +21,7 @@ export class GestureMapper {
     // Tracking state for robust identity across frames
     private lastLeftHandCentroid: { x: number, y: number } | null = null;
     private lastRightHandCentroid: { x: number, y: number } | null = null;
+    private lastLeftIndexPos: { x: number, y: number } | null = null;
     private lastPinchDist = 0.1;
 
     constructor() {}
@@ -41,6 +42,7 @@ export class GestureMapper {
         this.isNoteOn = false;
         this.lastLeftHandCentroid = null;
         this.lastRightHandCentroid = null;
+        this.lastLeftIndexPos = null;
     }
 
     private getCentroid(hand: any) {
@@ -62,6 +64,7 @@ export class GestureMapper {
         reverb?: number, 
         noteOnEvent?: boolean, 
         noteOffEvent?: boolean,
+        noteVelocity?: number,
         strikeEvent?: { x: number, y: number, velocity: number } | null,
         activeHands: { left: boolean, right: boolean },
         leftHandIndex?: number | null,
@@ -69,6 +72,7 @@ export class GestureMapper {
     } {
         let activeHands = { left: false, right: false };
         let strikeEvent: { x: number, y: number, velocity: number } | null = null;
+        let noteVelocity: number | undefined = undefined;
 
         if (!result.landmarks || result.landmarks.length === 0) {
             // No hands detected
@@ -170,7 +174,11 @@ export class GestureMapper {
                 this.isNoteOn = true;
                 noteOnEvent = true;
                 const openSpeed = Math.max(0.0, pinchDist - this.lastPinchDist);
-                const velocity = Math.min(1.0, Math.max(0.4, 0.5 + openSpeed * 10.0));
+                const moveSpeed = this.lastLeftIndexPos
+                    ? this.dist(indexTip, this.lastLeftIndexPos)
+                    : 0.0;
+                const velocity = Math.min(1.0, Math.max(0.25, 0.45 + (openSpeed + moveSpeed) * 8.0));
+                noteVelocity = velocity;
                 const strikeX = Math.max(0.05, Math.min(0.95, (indexTip.x - 0.1) / 0.8));
                 const strikeY = Math.max(0.05, Math.min(0.95, 1.0 - ((indexTip.y - 0.2) / 0.6)));
                 strikeEvent = { x: strikeX, y: strikeY, velocity };
@@ -178,9 +186,11 @@ export class GestureMapper {
                 this.isNoteOn = false;
                 noteOffEvent = true;
             }
+            this.lastLeftIndexPos = { x: indexTip.x, y: indexTip.y };
             this.lastPinchDist = pinchDist;
         } else {
             this.lastLeftHandCentroid = null;
+            this.lastLeftIndexPos = null;
             // If left hand disappears, turn note off gracefully
             if (this.isNoteOn) {
                 this.isNoteOn = false;
@@ -223,6 +233,7 @@ export class GestureMapper {
             reverb: outReverb,
             noteOnEvent,
             noteOffEvent,
+            noteVelocity,
             strikeEvent,
             activeHands,
             leftHandIndex: leftHand ? leftHand.index : null,
